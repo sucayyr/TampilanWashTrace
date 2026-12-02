@@ -3,6 +3,10 @@ import 'package:flutter_svg/flutter_svg.dart';
 
 import 'dart:math' as math;
 
+import 'auth/auth_controller.dart';
+import 'screens/cashier_screen.dart';
+import 'screens/login_screen.dart' as auth_screen;
+
 void main() => runApp(const WashTraceApp());
 
 const navy = Color(0xCC0F172A);
@@ -19,7 +23,21 @@ class WashTraceApp extends StatefulWidget {
 
 class _WashTraceAppState extends State<WashTraceApp> {
   int page = 0;
+  String? _routedRole;
   final List<int> _routeHistory = [];
+  final AuthController _auth = AuthController();
+
+  @override
+  void initState() {
+    super.initState();
+    _auth.restore();
+  }
+
+  @override
+  void dispose() {
+    _auth.dispose();
+    super.dispose();
+  }
 
   void go(int value) => setState(() {
     if (value != page) _routeHistory.add(page);
@@ -50,19 +68,121 @@ class _WashTraceAppState extends State<WashTraceApp> {
         ),
       ),
     ),
-    home: ScreenShell(
-      current: page,
-      onBack: back,
-      child: IndexedStack(
-        index: page,
-        children: [
-          LoginScreen(onGo: go),
-          OwnerScreen(),
-          CustomerHistoryScreen(onGo: go),
-          CustomerScreen(onBack: back),
-          StaffScreen(onGo: go),
-          CashierScreen(onGo: go),
-        ],
+    home: ListenableBuilder(
+      listenable: _auth,
+      builder: (context, _) {
+        switch (_auth.status) {
+          case AuthStatus.restoring:
+            return const Scaffold(
+              backgroundColor: navy,
+              body: Center(child: CircularProgressIndicator()),
+            );
+          case AuthStatus.restoreFailed:
+            return Scaffold(
+              backgroundColor: navy,
+              body: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _auth.message ?? 'Sesi gagal dipulihkan.',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                      const SizedBox(height: 16),
+                      FilledButton(
+                        onPressed: _auth.restore,
+                        child: const Text('Coba lagi'),
+                      ),
+                      TextButton(
+                        onPressed: _auth.logout,
+                        child: const Text('Keluar'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          case AuthStatus.signedOut:
+            _routedRole = null;
+            return auth_screen.LoginScreen(auth: _auth);
+          case AuthStatus.signedIn:
+            final role = _auth.businessProfile?['role']?.toString().trim().toLowerCase();
+            if (_routedRole != role) {
+              _routedRole = role;
+              _routeHistory.clear();
+              page = switch (role) {
+                'owner' => 1,
+                'customer' => 3,
+                'operational' => 4,
+                'cashier' => 5,
+                _ => 0,
+              };
+            }
+            return Stack(
+              children: [
+                ScreenShell(
+                  current: page,
+                  onBack: back,
+                  showBack: false,
+                  child: IndexedStack(
+                    index: page,
+                    children: [
+                      _RoleUnavailable(profile: _auth.businessProfile),
+                      const OwnerScreen(),
+                      CustomerHistoryScreen(onGo: go),
+                      CustomerScreen(onBack: back),
+                      StaffScreen(onGo: go),
+                      role == 'cashier'
+                          ? CashierScreen(api: _auth.business)
+                          : const SizedBox.shrink(),
+                    ],
+                  ),
+                ),
+                Positioned(
+                  top: 8,
+                  right: 8,
+                  child: IconButton(
+                    tooltip: 'Keluar',
+                    color: Colors.white,
+                    onPressed: _auth.busy ? null : _auth.logout,
+                    icon: const Icon(Icons.logout),
+                  ),
+                ),
+                if (role == 'customer' ||
+                    role == 'operational' ||
+                    role == 'owner')
+                  Positioned(
+                    top: 48,
+                    right: 8,
+                    child: IconButton(
+                      tooltip: 'Riwayat Cucian',
+                      color: Colors.white,
+                      onPressed: () => go(2),
+                      icon: const Icon(Icons.history),
+                    ),
+                  ),
+              ],
+            );
+        }
+      },
+    ),
+  );
+}
+
+class _RoleUnavailable extends StatelessWidget {
+  const _RoleUnavailable({required this.profile});
+  final Map<String, dynamic>? profile;
+  @override
+  Widget build(BuildContext context) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(24),
+      child: Text(
+        'Role akun tidak dikenali: ${profile?['role'] ?? '-'}',
+        textAlign: TextAlign.center,
+        style: const TextStyle(color: Colors.white),
       ),
     ),
   );
@@ -74,10 +194,12 @@ class ScreenShell extends StatelessWidget {
     required this.child,
     required this.current,
     required this.onBack,
+    this.showBack = true,
   });
   final Widget child;
   final int current;
   final VoidCallback onBack;
+  final bool showBack;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -98,7 +220,7 @@ class ScreenShell extends StatelessWidget {
                     child: Stack(
                       children: [
                         Positioned.fill(child: child),
-                        if (current != 0 && current != 3)
+                        if (showBack && current != 0 && current != 3)
                           Positioned(
                             left: 6,
                             top: 6,
@@ -770,185 +892,5 @@ class _StaffScreenState extends State<StaffScreen> {
         ],
       ),
     ),
-  );
-}
-
-class CashierScreen extends StatefulWidget {
-  const CashierScreen({super.key, required this.onGo});
-  final ValueChanged<int> onGo;
-  @override
-  State<CashierScreen> createState() => _CashierScreenState();
-}
-
-class _CashierScreenState extends State<CashierScreen> {
-  String service = 'Cuci Kering';
-  String type = 'Satuan';
-  @override
-  Widget build(BuildContext context) => SingleChildScrollView(
-    padding: const EdgeInsets.fromLTRB(17, 19, 17, 30),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(left: 40),
-          child: Text('WashTrace Kasir', style: txt(20)),
-        ),
-        const SizedBox(height: 45),
-        Row(
-          children: [
-            SvgPicture.asset(
-              'assets/figma/cashier_order.svg',
-              width: 19,
-              height: 19,
-            ),
-            const SizedBox(width: 5),
-            Text('Buat Pesanan Baru :', style: txt(16)),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Text('Masukan detail lengkap cucian pelanggan', style: txt(12)),
-        const SizedBox(height: 26),
-        Text('Catatan Khusus :', style: txt(12, style: FontStyle.italic)),
-        const SizedBox(height: 5),
-        SizedBox(
-          height: 22,
-          child: TextField(
-            style: const TextStyle(color: Colors.white),
-            decoration: const InputDecoration(hintText: 'Noda saus di kerah'),
-          ),
-        ),
-        const SizedBox(height: 30),
-        _label('Nama Pelanggan'),
-        const SizedBox(height: 8),
-        const TextField(
-          style: TextStyle(color: Colors.white),
-          decoration: InputDecoration(hintText: 'Nama pelanggan'),
-        ),
-        const SizedBox(height: 22),
-        _label('Nomor WhatsApp'),
-        const SizedBox(height: 8),
-        const TextField(
-          style: TextStyle(color: Colors.white),
-          keyboardType: TextInputType.phone,
-          decoration: InputDecoration(hintText: '085-xxxx-xx'),
-        ),
-        const SizedBox(height: 22),
-        _label('Berat Pakaian'),
-        const SizedBox(height: 8),
-        Row(
-          children: const [
-            Expanded(
-              child: TextField(
-                style: TextStyle(color: Colors.white),
-                keyboardType: TextInputType.number,
-                decoration: InputDecoration(hintText: '20'),
-              ),
-            ),
-            SizedBox(width: 8),
-            SizedBox(
-              width: 42,
-              child: Center(
-                child: Text('Kg', style: TextStyle(color: Colors.white)),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 26),
-        _label('Kategori Layanan'),
-        const SizedBox(height: 14),
-        Wrap(
-          spacing: 20,
-          runSpacing: 20,
-          children: [
-            _pill(
-              'Cuci Kering',
-              service == 'Cuci Kering',
-              () => setState(() => service = 'Cuci Kering'),
-            ),
-            _pill(
-              'Cuci Setrika',
-              service == 'Cuci Setrika',
-              () => setState(() => service = 'Cuci Setrika'),
-            ),
-            _pill(
-              'Satuan',
-              type == 'Satuan',
-              () => setState(() => type = 'Satuan'),
-            ),
-            _pill(
-              'Karpet',
-              type == 'Karpet',
-              () => setState(() => type = 'Karpet'),
-            ),
-          ],
-        ),
-        const SizedBox(height: 28),
-        _label('Estimasi Selesai'),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            _dateBox('13/11/2026', 121),
-            const SizedBox(width: 41),
-            _dateBox('04:00 PM', 74),
-          ],
-        ),
-        const SizedBox(height: 40),
-        Center(
-          child: SizedBox(
-            width: 281,
-            height: 38,
-            child: FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF2563EB),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(5),
-                ),
-              ),
-              onPressed: () => showDialog(
-                context: context,
-                builder: (_) => AlertDialog(
-                  title: const Text('Pesanan dibuat'),
-                  content: const Text('QR code tag siap dicetak.'),
-                  actions: [
-                    TextButton(
-                      onPressed: () {
-                        Navigator.pop(context);
-                        widget.onGo(4);
-                      },
-                      child: const Text('OK'),
-                    ),
-                  ],
-                ),
-              ),
-              child: Text('CETAK QR CODE TAG', style: txt(14)),
-            ),
-          ),
-        ),
-      ],
-    ),
-  );
-
-  Widget _label(String text) => Text(text, style: txt(15));
-  Widget _pill(String label, bool active, VoidCallback tap) => SizedBox(
-    width: 150,
-    height: 38,
-    child: FilledButton(
-      style: FilledButton.styleFrom(
-        backgroundColor: active ? const Color(0xFF2563EB) : card,
-        shape: const StadiumBorder(),
-      ),
-      onPressed: tap,
-      child: Text(label, style: txt(14)),
-    ),
-  );
-  Widget _dateBox(String value, double width) => Container(
-    width: width,
-    height: 28,
-    alignment: Alignment.center,
-    decoration: BoxDecoration(
-      color: card,
-      borderRadius: BorderRadius.circular(5),
-    ),
-    child: Text(value, style: txt(12)),
   );
 }
