@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
+import '../api/errors.dart';
 import '../config.dart';
 import 'api_client.dart';
 import 'models.dart';
@@ -32,8 +33,28 @@ class AuthController extends ChangeNotifier {
 
   Future<void>? _googleInit;
   StreamSubscription<GoogleSignInAuthenticationEvent>? _events;
-  String _requestedRole = 'customer';
 
+  /// Role yang diminta tombol "Akses staff dan owner". Null = role apa pun
+  /// (tombol Google utama); halaman dipilih dari role di `GET /me`.
+  String? requestedRole;
+
+  /// Role tampilan pilihan pengguna (tombol login atau ikon ganti role).
+  /// Null = pakai role dari `GET /me`. Validasi role sengaja dilepas: akun
+  /// apa pun bisa membuka halaman owner/staff; server tetap memeriksa izin
+  /// tiap request.
+  String? uiRole;
+
+  Future<void> setUiRole(String? role) async {
+    uiRole = _supportedRoles.contains(role) ? role : null;
+    notifyListeners();
+    try {
+      await tokens.saveUiRole(uiRole);
+    } catch (e) {
+      debugPrint('Simpan role tampilan gagal: $e');
+    }
+  }
+
+  static const supportedRoles = _supportedRoles;
   static const _supportedRoles = {
     'customer',
     'cashier',
@@ -41,8 +62,14 @@ class AuthController extends ChangeNotifier {
     'owner',
   };
 
-  void selectExpectedRole(String role) {
-    if (_supportedRoles.contains(role)) _requestedRole = role;
+  /// Web: tombol Google resmi tidak bisa dipanggil dari kode, jadi tombol
+  /// role hanya menandai role yang diharapkan untuk login berikutnya.
+  void selectExpectedRole(String? role) {
+    requestedRole = _supportedRoles.contains(role) ? role : null;
+    message = role == null
+        ? null
+        : 'Masuk sebagai ${_roleLabel(role)}: tekan tombol Google di atas.';
+    notifyListeners();
   }
 
   /// Inisialisasi Google Sign-In sekali. Web memakai `clientId` (tidak
@@ -60,7 +87,7 @@ class AuthController extends ChangeNotifier {
           if (e is GoogleSignInAuthenticationEventSignIn) {
             _loginWithIdToken(
               e.user.authentication.idToken,
-              expectedRole: _requestedRole,
+              expectedRole: requestedRole,
             );
           }
         },
@@ -109,17 +136,19 @@ class AuthController extends ChangeNotifier {
         return;
       }
       await api.refreshOnce();
-      final appUser = await api.me();
-      final profile = await business.me();
-      _validatedRole(profile);
+      // Profil auth + profil bisnis diambil paralel.
+      final results = await Future.wait([api.me(), business.me()]);
+      final appUser = results[0] as AppUser;
+      final profile = results[1] as Map<String, dynamic>;
+      try {
+        final saved = await tokens.uiRole();
+        uiRole = _supportedRoles.contains(saved) ? saved : null;
+      } catch (_) {
+        uiRole = null;
+      }
       _set(AuthStatus.signedIn, u: appUser, profile: profile);
     } on ApiException catch (e) {
-      if (e.code == 'ROLE_MISSING' || e.code == 'ROLE_UNKNOWN') {
-        await tokens.clear();
-        _set(AuthStatus.signedOut, msg: _text(e));
-      } else {
-        _handleSessionError(e);
-      }
+      _handleSessionError(e);
     } catch (e, st) {
       debugPrint('Session restore error: $e\n$st');
       _set(
@@ -132,7 +161,7 @@ class AuthController extends ChangeNotifier {
   void _handleSessionError(ApiException e) {
     if (e.isTransient) {
       // Token tidak dihapus; tawarkan coba lagi.
-      _set(AuthStatus.restoreFailed, msg: _text(e));
+      _set(AuthStatus.restoreFailed, msg: apiErrorText(e));
     } else {
       if (e.code == 'ACCOUNT_DISABLED') {
         _set(AuthStatus.signedOut, msg: 'Akun ini tidak dapat digunakan.');
@@ -148,14 +177,19 @@ class AuthController extends ChangeNotifier {
   }
 
   /// Android/iOS. Di web login dipicu tombol Google (lihat [prepareGoogle]).
-  Future<void> signInWithGoogle({String expectedRole = 'customer'}) async {
+  /// [expectedRole] null = terima role apa pun dari `GET /me`.
+  Future<void> signInWithGoogle({String? expectedRole}) async {
     if (busy) return;
-    if (!_supportedRoles.contains(expectedRole)) {
+    if (expectedRole != null && !_supportedRoles.contains(expectedRole)) {
       message = 'Peran login tidak valid.';
       notifyListeners();
       return;
     }
-    _requestedRole = expectedRole;
+    if (kIsWeb) {
+      // authenticate() tidak didukung di web; login lewat tombol Google resmi.
+      selectExpectedRole(expectedRole);
+      return;
+    }
     busy = true;
     message = null;
     notifyListeners();
@@ -179,6 +213,10 @@ class AuthController extends ChangeNotifier {
             'Jika Anda tidak membatalkan, periksa package name dan SHA-1 '
             'OAuth client Android di Google Cloud.\n'
             '(${e.description ?? 'tanpa detail'})';
+      } else if ((e.description ?? '').contains('No credential')) {
+        message =
+            'Belum ada akun Google di perangkat ini. Tambahkan lewat '
+            'Settings > Accounts, lalu coba lagi.';
       } else {
         message = 'Login Google gagal (${e.code.name}): ${e.description}';
       }
@@ -192,7 +230,7 @@ class AuthController extends ChangeNotifier {
 
   Future<void> _loginWithIdToken(
     String? idToken, {
-    required String expectedRole,
+    required String? expectedRole,
   }) async {
     if (busy) return;
     busy = true;
@@ -210,7 +248,7 @@ class AuthController extends ChangeNotifier {
 
   Future<void> _exchange(
     String? idToken, {
-    required String expectedRole,
+    required String? expectedRole,
   }) async {
     if (idToken == null) {
       throw StateError('ID token kosong: periksa client ID');
@@ -222,47 +260,30 @@ class AuthController extends ChangeNotifier {
     await tokens.save(res.tokens);
     try {
       final profile = await business.me();
-      final actualRole = _validatedRole(profile);
-      if (actualRole != expectedRole) {
-        throw ApiException(
-          code: 'ROLE_MISMATCH',
-          message:
-              'Akun ini tidak punya akses sebagai ${_roleLabel(expectedRole)}.',
-        );
-      }
+      // Tanpa validasi role: tombol yang dipilih menentukan halaman.
+      requestedRole = null;
+      await setUiRole(expectedRole);
       _set(AuthStatus.signedIn, u: res.user, profile: profile);
     } catch (_) {
       // Login sudah membuat sesi di auth service. Cabut jika profil gagal
-      // dibaca atau role yang diberikan tidak sesuai tombol yang dipilih.
-      try {
-        await api.logout(res.tokens.refreshToken);
-      } catch (_) {}
-      try {
-        await tokens.clear();
-      } catch (_) {}
-      try {
-        await GoogleSignIn.instance.signOut();
-      } catch (_) {}
+      // dibaca.
+      await _revokeLocalSession(refreshToken: res.tokens.refreshToken);
       rethrow;
     }
   }
 
-  String _validatedRole(Map<String, dynamic> profile) {
-    final value = profile['role'];
-    if (value is! String || value.trim().isEmpty) {
-      throw const ApiException(
-        code: 'ROLE_MISSING',
-        message: 'Server tidak mengirim peran akun. Hubungi administrator.',
-      );
-    }
-    final role = value.trim().toLowerCase();
-    if (!_supportedRoles.contains(role)) {
-      throw ApiException(
-        code: 'ROLE_UNKNOWN',
-        message: 'Server mengirim peran akun yang tidak dikenal: $value.',
-      );
-    }
-    return role;
+  /// Cabut sesi di server (best effort), hapus token lokal, keluar Google.
+  Future<void> _revokeLocalSession({String? refreshToken}) async {
+    try {
+      final refresh = refreshToken ?? await tokens.refreshToken();
+      if (refresh != null) await api.logout(refresh);
+    } catch (_) {}
+    try {
+      await tokens.clear();
+    } catch (_) {}
+    try {
+      await GoogleSignIn.instance.signOut();
+    } catch (_) {}
   }
 
   String _roleLabel(String role) => switch (role) {
@@ -276,7 +297,7 @@ class AuthController extends ChangeNotifier {
   void _handleLoginError(Object e, StackTrace st) {
     debugPrint('Login error: $e\n$st');
     if (e is ApiException) {
-      message = _text(e);
+      message = apiErrorText(e);
     } else if (e is StateError) {
       message = e.message;
     } else {
@@ -311,30 +332,8 @@ class AuthController extends ChangeNotifier {
       debugPrint('Google signOut error: $e\n$st');
     }
     busy = false;
+    uiRole = null;
     _set(AuthStatus.signedOut, msg: msg);
-  }
-
-  String _text(ApiException e) {
-    final rid = e.requestId == null ? '' : '\n(ID: ${e.requestId})';
-    switch (e.code) {
-      case 'ROLE_MISMATCH':
-      case 'ROLE_MISSING':
-      case 'ROLE_UNKNOWN':
-        return e.message;
-      case ApiException.network:
-        return 'Tidak dapat terhubung ke server. Periksa koneksi lalu coba lagi.';
-      case 'GOOGLE_TOKEN_INVALID':
-        return 'Login Google tidak dapat diverifikasi. Silakan coba lagi.';
-      case 'ACCOUNT_DISABLED':
-        return 'Akun ini tidak dapat digunakan.';
-      case 'RATE_LIMITED':
-        return 'Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi.';
-      case 'AUTH_PROVIDER_UNAVAILABLE':
-      case 'SERVICE_UNAVAILABLE':
-        return 'Layanan sedang sibuk. Coba lagi nanti.';
-      default:
-        return 'Terjadi kesalahan (${e.code}).$rid';
-    }
   }
 
   String _deviceName() =>

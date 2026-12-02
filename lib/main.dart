@@ -1,19 +1,41 @@
-import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
-
 import 'dart:math' as math;
 
+import 'package:flutter/material.dart';
+
+import 'api/business_api.dart';
+import 'api/models.dart';
 import 'auth/auth_controller.dart';
 import 'screens/cashier_screen.dart';
+import 'screens/history_screen.dart';
 import 'screens/login_screen.dart' as auth_screen;
+import 'screens/order_status_screen.dart';
+import 'screens/owner_screen.dart';
+import 'preview/mock_backend.dart';
+import 'screens/staff_screen.dart';
+import 'ui/common.dart';
 
 void main() => runApp(const WashTraceApp());
 
-const navy = Color(0xCC0F172A);
-const blue = Color(0xCC2563EB);
-const card = Color(0xCC334155);
-const slate = Color(0xFF596F8F);
-const white = Color(0xFFF1F5F9);
+/// Tombol "Coba Mode Demo" di halaman login. Matikan untuk rilis produksi:
+/// flutter build apk --dart-define=WT_DEMO=false
+const demoModeEnabled = bool.fromEnvironment('WT_DEMO', defaultValue: true);
+
+ThemeData washTraceTheme() => ThemeData(
+  useMaterial3: true,
+  fontFamily: 'Inter',
+  scaffoldBackgroundColor: navy,
+  colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2563EB)),
+  inputDecorationTheme: const InputDecorationTheme(
+    filled: true,
+    fillColor: Color(0x66334155),
+    hintStyle: TextStyle(color: Color(0x99FFFFFF), fontSize: 14),
+    contentPadding: EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+    border: OutlineInputBorder(
+      borderSide: BorderSide.none,
+      borderRadius: BorderRadius.all(Radius.circular(5)),
+    ),
+  ),
+);
 
 class WashTraceApp extends StatefulWidget {
   const WashTraceApp({super.key});
@@ -22,10 +44,28 @@ class WashTraceApp extends StatefulWidget {
 }
 
 class _WashTraceAppState extends State<WashTraceApp> {
-  int page = 0;
-  String? _routedRole;
-  final List<int> _routeHistory = [];
   final AuthController _auth = AuthController();
+
+  // Mode demo: backend tiruan di memori, tanpa login dan tanpa server.
+  MockBackend? _demoBackend;
+  BusinessApi? _demoApi;
+  String? _demoRole;
+
+  Future<void> _startDemo(BuildContext context) async {
+    final role = await pickRole(context, title: 'Mode Demo: masuk sebagai');
+    if (role != null) _setDemoRole(role);
+  }
+
+  void _setDemoRole(String role) => setState(() {
+    _demoBackend ??= MockBackend();
+    _demoApi = _demoBackend!.apiFor(role);
+    _demoRole = role;
+  });
+
+  void _stopDemo() => setState(() {
+    _demoRole = null;
+    _demoApi = null;
+  });
 
   @override
   void initState() {
@@ -39,38 +79,26 @@ class _WashTraceAppState extends State<WashTraceApp> {
     super.dispose();
   }
 
-  void go(int value) => setState(() {
-    if (value != page) _routeHistory.add(page);
-    page = value;
-  });
-
-  void back() => setState(() {
-    page = _routeHistory.isEmpty ? 0 : _routeHistory.removeLast();
-  });
-
   @override
   Widget build(BuildContext context) => MaterialApp(
     debugShowCheckedModeBanner: false,
     title: 'WashTrace',
-    theme: ThemeData(
-      useMaterial3: true,
-      fontFamily: 'Inter',
-      scaffoldBackgroundColor: navy,
-      colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2563EB)),
-      inputDecorationTheme: const InputDecorationTheme(
-        filled: true,
-        fillColor: Color(0x66334155),
-        hintStyle: TextStyle(color: Color(0x99FFFFFF), fontSize: 14),
-        contentPadding: EdgeInsets.symmetric(horizontal: 13, vertical: 10),
-        border: OutlineInputBorder(
-          borderSide: BorderSide.none,
-          borderRadius: BorderRadius.all(Radius.circular(5)),
-        ),
-      ),
-    ),
+    theme: washTraceTheme(),
     home: ListenableBuilder(
       listenable: _auth,
       builder: (context, _) {
+        if (_demoRole != null) {
+          return SignedInHome(
+            key: ValueKey('demo/$_demoRole'),
+            api: _demoApi!,
+            profile: Profile.fromJson(
+              Map<String, dynamic>.from(MockBackend.profiles[_demoRole]!),
+            ),
+            demo: true,
+            onLogout: _stopDemo,
+            onSwitchRole: _setDemoRole,
+          );
+        }
         switch (_auth.status) {
           case AuthStatus.restoring:
             return const Scaffold(
@@ -106,65 +134,25 @@ class _WashTraceAppState extends State<WashTraceApp> {
               ),
             );
           case AuthStatus.signedOut:
-            _routedRole = null;
-            return auth_screen.LoginScreen(auth: _auth);
+            return auth_screen.LoginScreen(
+              auth: _auth,
+              onDemo: demoModeEnabled ? () => _startDemo(context) : null,
+            );
           case AuthStatus.signedIn:
-            final role = _auth.businessProfile?['role']?.toString().trim().toLowerCase();
-            if (_routedRole != role) {
-              _routedRole = role;
-              _routeHistory.clear();
-              page = switch (role) {
-                'owner' => 1,
-                'customer' => 3,
-                'operational' => 4,
-                'cashier' => 5,
-                _ => 0,
-              };
-            }
-            return Stack(
-              children: [
-                ScreenShell(
-                  current: page,
-                  onBack: back,
-                  showBack: false,
-                  child: IndexedStack(
-                    index: page,
-                    children: [
-                      _RoleUnavailable(profile: _auth.businessProfile),
-                      const OwnerScreen(),
-                      CustomerHistoryScreen(onGo: go),
-                      CustomerScreen(onBack: back),
-                      StaffScreen(onGo: go),
-                      role == 'cashier'
-                          ? CashierScreen(api: _auth.business)
-                          : const SizedBox.shrink(),
-                    ],
-                  ),
-                ),
-                Positioned(
-                  top: 8,
-                  right: 8,
-                  child: IconButton(
-                    tooltip: 'Keluar',
-                    color: Colors.white,
-                    onPressed: _auth.busy ? null : _auth.logout,
-                    icon: const Icon(Icons.logout),
-                  ),
-                ),
-                if (role == 'customer' ||
-                    role == 'operational' ||
-                    role == 'owner')
-                  Positioned(
-                    top: 48,
-                    right: 8,
-                    child: IconButton(
-                      tooltip: 'Riwayat Cucian',
-                      color: Colors.white,
-                      onPressed: () => go(2),
-                      icon: const Icon(Icons.history),
-                    ),
-                  ),
-              ],
+            // Validasi role dilepas: role pilihan pengguna (tombol login /
+            // ikon ganti role) menimpa role dari server untuk tampilan.
+            final profile = Profile.fromJson({
+              ...?_auth.businessProfile,
+              if (_auth.uiRole != null) 'role': _auth.uiRole,
+            });
+            return SignedInHome(
+              // Role berubah = mulai dari halaman awal role itu.
+              key: ValueKey('${profile.id}/${profile.role}'),
+              api: _auth.business,
+              profile: profile,
+              busy: _auth.busy,
+              onLogout: _auth.logout,
+              onSwitchRole: _auth.setUiRole,
             );
         }
       },
@@ -172,15 +160,148 @@ class _WashTraceAppState extends State<WashTraceApp> {
   );
 }
 
+/// Navigasi halaman setelah login, sama seperti upstream: satu halaman per
+/// role, ikon keluar di kanan atas dan ikon riwayat di bawahnya.
+class SignedInHome extends StatefulWidget {
+  const SignedInHome({
+    super.key,
+    required this.api,
+    required this.profile,
+    required this.onLogout,
+    this.busy = false,
+    this.demo = false,
+    this.onSwitchRole,
+  });
+
+  final BusinessApi api;
+  final bool demo;
+
+  /// Ganti role tampilan (owner/kasir/operasional/pelanggan). Null = ikon
+  /// ganti role disembunyikan.
+  final ValueChanged<String>? onSwitchRole;
+  final Profile? profile;
+  final VoidCallback onLogout;
+  final bool busy;
+
+  @override
+  State<SignedInHome> createState() => _SignedInHomeState();
+}
+
+class _SignedInHomeState extends State<SignedInHome> {
+  late int page = homePageFor(_role);
+  String? _orderId;
+  final List<(int, String?)> _history = [];
+
+  Role get _role => widget.profile?.role ?? Role.unknown;
+  int get _home => homePageFor(_role);
+
+  void _go(int value, {String? orderId}) => setState(() {
+    _history.add((page, _orderId));
+    page = value;
+    _orderId = orderId;
+  });
+
+  void _openOrder(String id) => _go(Pages.status, orderId: id);
+
+  void _back() => setState(() {
+    if (_history.isNotEmpty) {
+      final (prevPage, prevOrder) = _history.removeLast();
+      page = prevPage;
+      _orderId = prevOrder;
+    } else if (page != _home) {
+      page = _home;
+      _orderId = null;
+    } else if (_role == Role.customer) {
+      // Halaman awal customer = status cucian; kembali = riwayat.
+      page = Pages.history;
+    }
+  });
+
+  Widget _screen() {
+    final api = widget.api;
+    final role = _role;
+    return switch (page) {
+      Pages.owner when role == Role.owner => OwnerScreen(api: api),
+      Pages.staff when role == Role.operational => StaffScreen(
+        api: api,
+        profile: widget.profile,
+        onOpen: _openOrder,
+      ),
+      Pages.cashier when role == Role.cashier => CashierScreen(api: api),
+      Pages.history when role != Role.unknown => HistoryScreen(
+        api: api,
+        role: role,
+        onOpen: _openOrder,
+      ),
+      Pages.status when role != Role.unknown => OrderStatusScreen(
+        api: api,
+        role: role,
+        orderId: _orderId,
+        onBack: _back,
+      ),
+      _ => _RoleUnavailable(profile: widget.profile),
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: page == _home && _history.isEmpty,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) _back();
+    },
+    child: ScreenShell(
+      // Halaman status punya tombol kembali sendiri (desain upstream).
+      showBack: page != _home && page != Pages.status,
+      onBack: _back,
+      actions: [
+        if (widget.demo)
+          Padding(
+            padding: const EdgeInsets.only(right: 4),
+            child: Text(
+              'MODE DEMO',
+              style: txt(11, color: yellow, weight: FontWeight.w600),
+            ),
+          ),
+        if (widget.onSwitchRole != null)
+          IconButton(
+            tooltip: 'Ganti role',
+            color: Colors.white,
+            onPressed: () async {
+              final role = await pickRole(context, title: 'Masuk sebagai');
+              if (role != null) widget.onSwitchRole!(role);
+            },
+            icon: const Icon(Icons.swap_horiz),
+          ),
+        if (_role != Role.unknown)
+          IconButton(
+            tooltip: 'Riwayat Cucian',
+            color: Colors.white,
+            onPressed: () {
+              if (page != Pages.history) _go(Pages.history);
+            },
+            icon: const Icon(Icons.history),
+          ),
+        IconButton(
+          tooltip: 'Keluar',
+          color: Colors.white,
+          onPressed: widget.busy ? null : widget.onLogout,
+          icon: const Icon(Icons.logout),
+        ),
+      ],
+      child: KeyedSubtree(key: ValueKey('$page/$_orderId'), child: _screen()),
+    ),
+  );
+}
+
 class _RoleUnavailable extends StatelessWidget {
   const _RoleUnavailable({required this.profile});
-  final Map<String, dynamic>? profile;
+  final Profile? profile;
   @override
   Widget build(BuildContext context) => Center(
     child: Padding(
       padding: const EdgeInsets.all(24),
       child: Text(
-        'Role akun tidak dikenali: ${profile?['role'] ?? '-'}',
+        'Role akun tidak dikenali: ${profile?.raw['role'] ?? '-'}',
         textAlign: TextAlign.center,
         style: const TextStyle(color: Colors.white),
       ),
@@ -192,705 +313,97 @@ class ScreenShell extends StatelessWidget {
   const ScreenShell({
     super.key,
     required this.child,
-    required this.current,
     required this.onBack,
     this.showBack = true,
+    this.actions = const [],
   });
   final Widget child;
-  final int current;
   final VoidCallback onBack;
   final bool showBack;
+
+  /// Ikon riwayat dan keluar. Ditaruh di bar tipis di atas halaman agar
+  /// tidak menutupi isi halaman (sebelumnya melayang di atas konten).
+  final List<Widget> actions;
 
   @override
   Widget build(BuildContext context) => Scaffold(
     body: SafeArea(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final scale = math.min(constraints.maxWidth / 412, 1.0);
-          return Center(
-            child: SingleChildScrollView(
-              child: SizedBox(
-                width: 412 * scale,
-                height: 917 * scale,
-                child: FittedBox(
-                  fit: BoxFit.contain,
-                  child: SizedBox(
-                    width: 412,
-                    height: 917,
-                    child: Stack(
-                      children: [
-                        Positioned.fill(child: child),
-                        if (showBack && current != 0 && current != 3)
-                          Positioned(
-                            left: 6,
-                            top: 6,
-                            child: IconButton(
-                              onPressed: onBack,
-                              color: Colors.white,
-                              icon: const Icon(Icons.arrow_back),
-                              tooltip: 'Kembali',
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          );
-        },
-      ),
-    ),
-  );
-}
-
-TextStyle txt(
-  double size, {
-  Color color = Colors.white,
-  FontWeight weight = FontWeight.normal,
-  FontStyle style = FontStyle.normal,
-}) => TextStyle(
-  fontSize: size,
-  color: color,
-  fontWeight: weight,
-  fontStyle: style,
-  height: 1.15,
-);
-
-class LoginScreen extends StatelessWidget {
-  const LoginScreen({super.key, required this.onGo});
-  final ValueChanged<int> onGo;
-  @override
-  Widget build(BuildContext context) => SingleChildScrollView(
-    child: SizedBox(
-      height: 917,
-      child: Stack(
-        children: [
-          const Positioned(
-            top: 57,
-            left: 0,
-            right: 0,
-            child: Center(
-              child: Text(
-                'WashTrace',
-                style: TextStyle(fontSize: 24, color: Colors.white),
-              ),
-            ),
-          ),
-          const Positioned(
-            top: 91,
-            left: 0,
-            right: 0,
-            child: Center(
-              child: Text(
-                'Sistem Tracking laundry real-time',
-                style: TextStyle(fontSize: 13, color: Colors.white),
-              ),
-            ),
-          ),
-          Positioned(
-            top: 303,
-            left: 0,
-            right: 0,
-            child: Center(
-              child: Text(
-                'Login Customer',
-                style: txt(13, color: Colors.white, style: FontStyle.italic),
-              ),
-            ),
-          ),
-          Positioned(
-            top: 335,
-            left: 45,
-            child: SizedBox(
-              width: 342,
-              height: 32,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFD9D9D9),
-                  borderRadius: BorderRadius.circular(5),
-                ),
-                child: Row(
-                  children: [
-                    Text(
-                      'No.Handphone :',
-                      style: txt(11, color: Colors.black87),
-                    ),
-                    const SizedBox(width: 5),
-                    Expanded(
-                      child: TextField(
-                        style: txt(11, color: Colors.black87),
-                        decoration: const InputDecoration(
-                          filled: false,
-                          fillColor: Colors.transparent,
-                          border: InputBorder.none,
-                          isDense: true,
-                          contentPadding: EdgeInsets.zero,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            top: 386,
-            left: 45,
-            child: SizedBox(
-              width: 342,
-              height: 32,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFD9D9D9),
-                  borderRadius: BorderRadius.circular(5),
-                ),
-                child: Row(
-                  children: [
-                    Text('Password :', style: txt(11, color: Colors.black87)),
-                    const SizedBox(width: 5),
-                    Expanded(
-                      child: TextField(
-                        obscureText: true,
-                        style: txt(11, color: Colors.black87),
-                        decoration: const InputDecoration(
-                          filled: false,
-                          fillColor: Colors.transparent,
-                          border: InputBorder.none,
-                          isDense: true,
-                          contentPadding: EdgeInsets.zero,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            top: 426,
-            right: 68,
-            child: TextButton(
-              onPressed: () {},
-              child: Text('Lupa Password?', style: txt(10)),
-            ),
-          ),
-          Positioned(
-            top: 474,
-            left: 69,
-            child: SizedBox(
-              width: 281,
-              height: 40,
-              child: FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: blue,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(5),
-                  ),
-                ),
-                onPressed: () => onGo(2),
-                child: Text('MASUK SEKARANG', style: txt(16, color: white)),
-              ),
-            ),
-          ),
-          Positioned(
-            top: 522,
-            left: 0,
-            right: 0,
-            child: Center(
-              child: Text(
-                'Belum punya akun? Daftar disini',
-                style: txt(12, color: white, style: FontStyle.italic),
-              ),
-            ),
-          ),
-          Positioned(
-            top: 837,
-            left: 0,
-            right: 0,
-            child: Center(
-              child: Text(
-                'Akses staff dan owner :',
-                style: txt(14, color: white, style: FontStyle.italic),
-              ),
-            ),
-          ),
-          Positioned(
-            top: 871,
-            left: 117,
-            child: _quick('Staff Kasir', () => onGo(5)),
-          ),
-          Positioned(
-            top: 871,
-            left: 219,
-            child: _quick('Owner', () => onGo(1)),
-          ),
-        ],
-      ),
-    ),
-  );
-
-  Widget _quick(String label, VoidCallback tap) => SizedBox(
-    width: 75,
-    height: 24,
-    child: FilledButton(
-      style: FilledButton.styleFrom(
-        padding: EdgeInsets.zero,
-        backgroundColor: const Color(0xFF2563EB),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
-      ),
-      onPressed: tap,
-      child: Text(label, style: txt(10)),
-    ),
-  );
-}
-
-class OwnerScreen extends StatelessWidget {
-  const OwnerScreen({super.key});
-  @override
-  Widget build(BuildContext context) => SingleChildScrollView(
-    padding: const EdgeInsets.fromLTRB(22, 20, 22, 28),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(left: 40),
-          child: Text('DASHBOARD OWNER WASHTRACE', style: txt(20)),
-        ),
-        const SizedBox(height: 7),
-        Padding(
-          padding: const EdgeInsets.only(left: 40),
-          child: Text('Laporan Ekskutif Hari Ini', style: txt(15)),
-        ),
-        const SizedBox(height: 73),
-        Container(
-          width: double.infinity,
-          height: 145,
-          padding: const EdgeInsets.fromLTRB(18, 22, 18, 16),
-          decoration: BoxDecoration(
-            color: card,
-            borderRadius: BorderRadius.circular(5),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('RINGKASAN KEUANGAN HARI INI', style: txt(15)),
-              const Spacer(),
-              Text('Rp 1.450.000', style: txt(32, weight: FontWeight.w600)),
-            ],
-          ),
-        ),
-        const SizedBox(height: 146),
-        Text('Produktivitas Staff Operasional', style: txt(20)),
-        const SizedBox(height: 30),
-        _staffCard('Staff Angel', 'Shift Pagi.Operational', '17 ORDER'),
-        const SizedBox(height: 44),
-        _staffCard('Staff Kevin', 'Shift Siang.Finishing', '20 ORDER'),
-      ],
-    ),
-  );
-
-  Widget _staffCard(String name, String shift, String orders) => Container(
-    height: 78,
-    padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 15),
-    decoration: BoxDecoration(
-      color: slate,
-      borderRadius: BorderRadius.circular(10),
-    ),
-    child: Row(
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(name, style: txt(20)),
-              const SizedBox(height: 3),
-              Text(shift, style: txt(14)),
-            ],
-          ),
-        ),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Text(orders, style: txt(14)),
-            Text(
-              'Selesai 100%',
-              style: txt(12, color: const Color(0xFF33E373)),
-            ),
-          ],
-        ),
-      ],
-    ),
-  );
-}
-
-class CustomerHistoryScreen extends StatelessWidget {
-  const CustomerHistoryScreen({super.key, required this.onGo});
-  final ValueChanged<int> onGo;
-
-  static const orders = [
-    ('#ORD-8821', 'Gissele (3Kg)', 'DIKERINGKAN', 'Layanan : Cuci Setrika'),
-    ('#ORD-8822', 'Lupi (4Kg)', 'SIAP DIAMBIL', 'Layanan : Cuci Kering'),
-    ('#ORD-8823', 'Ory (5Kg)', 'DIKERINGKAN', 'Layanan : Cuci Setrika'),
-    ('#ORD-8824', 'Ajeng (2Kg)', 'SIAP DIAMBIL', 'Layanan : Cuci Kering'),
-    ('#ORD-8825', 'Vio (3Kg)', 'DIKERINGKAN', 'Layanan : Cuci Setrika'),
-  ];
-
-  @override
-  Widget build(BuildContext context) => SingleChildScrollView(
-    padding: const EdgeInsets.fromLTRB(20, 20, 20, 30),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(left: 40),
-          child: Text('RIWAYAT CUCIAN', style: txt(20)),
-        ),
-        const SizedBox(height: 30),
-        for (final order in orders) ...[
-          Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: () => onGo(3),
-              borderRadius: BorderRadius.circular(5),
-              child: Container(
-                width: double.infinity,
-                height: 98,
-                padding: const EdgeInsets.all(9),
-                decoration: BoxDecoration(
-                  color: card.withValues(alpha: .8),
-                  borderRadius: BorderRadius.circular(5),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(order.$1, style: txt(12)),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: slate,
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            order.$3,
-                            style: txt(9, color: const Color(0xFF0F172A)),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 5),
-                    Text(order.$2, style: txt(12)),
-                    const Spacer(),
-                    Text(order.$4, style: txt(12)),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 24),
-        ],
-      ],
-    ),
-  );
-}
-
-class CustomerScreen extends StatelessWidget {
-  const CustomerScreen({super.key, required this.onBack});
-  final VoidCallback onBack;
-  @override
-  Widget build(BuildContext context) => SingleChildScrollView(
-    padding: const EdgeInsets.fromLTRB(13, 19, 13, 35),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            SizedBox(
-              width: 28,
-              height: 28,
-              child: IconButton(
-                onPressed: onBack,
-                padding: EdgeInsets.zero,
-                color: Colors.white,
-                icon: const Icon(Icons.arrow_back, size: 20),
-                tooltip: 'Kembali',
-              ),
-            ),
-            Expanded(child: Text('STATUS CUCIAN SAYA', style: txt(18))),
-            Text('#ORD-8821', style: txt(12)),
-          ],
-        ),
-        const SizedBox(height: 84),
-        Container(
-          height: 33,
-          decoration: BoxDecoration(
-            color: slate,
-            borderRadius: BorderRadius.circular(20),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              SvgPicture.asset(
-                'assets/figma/customer_vector_1.svg',
-                width: 15,
-                height: 19,
-              ),
-              const SizedBox(width: 10),
-              Text('Notifikasi WhatsApp Aktif', style: txt(15)),
-            ],
-          ),
-        ),
-        const SizedBox(height: 105),
-        Container(
-          padding: const EdgeInsets.all(22),
-          decoration: BoxDecoration(
-            color: card.withValues(alpha: .55),
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const CircleAvatar(
-                backgroundColor: slate,
-                child: Icon(Icons.person, color: Colors.white),
-              ),
-              const SizedBox(width: 15),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Gissele', style: txt(20)),
-                    const SizedBox(height: 8),
-                    Text('Cuci Setrika.3Kg', style: txt(15)),
-                  ],
-                ),
-              ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text('Rp24.000', style: txt(13)),
-                  Text(
-                    'BELUM LUNAS',
-                    style: txt(10, color: const Color(0xFFDDC946)),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 20),
-        _step(
-          Icons.check_circle,
-          'Diterima Kasir',
-          '10.00 WIB.cucian telah ditimbang',
-          true,
-        ),
-        _step(Icons.check_circle, 'Proses Dicuci', '10.30 Mesin cuci', true),
-        _step(Icons.looks_3, 'Proses Dikeringkan', 'Sedang Diproses', false),
-        _step(Icons.circle_outlined, 'Disetrika Dan Rapih', 'Menunggu', false),
-        _step(Icons.circle_outlined, 'Siap Diambil', 'Belum Selesai', false),
-      ],
-    ),
-  );
-
-  Widget _step(IconData icon, String title, String note, bool done) => SizedBox(
-    height: 86,
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: 56,
-          child: Icon(
-            icon,
-            color: done ? const Color(0xFF33E373) : const Color(0xFFB4C0D2),
-            size: 27,
-          ),
-        ),
-        const SizedBox(width: 10),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              title,
-              style: txt(
-                12,
-                color: done ? Colors.white : const Color(0xFFD9D9D9),
-              ),
-            ),
-            const SizedBox(height: 5),
-            Text(
-              note,
-              style: txt(
-                10,
-                color: done ? Colors.white70 : const Color(0xFFB4B16B),
-              ),
-            ),
-          ],
-        ),
-      ],
-    ),
-  );
-}
-
-class StaffScreen extends StatefulWidget {
-  const StaffScreen({super.key, required this.onGo});
-  final ValueChanged<int> onGo;
-
-  @override
-  State<StaffScreen> createState() => _StaffScreenState();
-}
-
-class _StaffScreenState extends State<StaffScreen> {
-  String _firstStatus = 'DIKERINGKAN';
-  bool _secondOrderVisible = true;
-
-  @override
-  Widget build(BuildContext context) => SingleChildScrollView(
-    padding: const EdgeInsets.fromLTRB(15, 18, 15, 28),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(left: 40),
-          child: Text('ANTREAN STAFF OPERASIONAL', style: txt(20)),
-        ),
-        const SizedBox(height: 8),
-        Text('Petugas : Dewi', style: txt(10)),
-        const SizedBox(height: 62),
-        Center(
-          child: SizedBox(
-            width: 274,
-            height: 48,
-            child: FilledButton.icon(
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF2563EB),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(5),
-                ),
-              ),
-              onPressed: () {
-                ScaffoldMessenger.of(context)
-                  ..hideCurrentSnackBar()
-                  ..showSnackBar(
-                    const SnackBar(content: Text('Membuka kamera...')),
-                  );
-              },
-              icon: SvgPicture.asset(
-                'assets/figma/staff_scanner.svg',
-                width: 24,
-                height: 24,
-              ),
-              label: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text('SCAN QR CODE TAG BAJU', style: txt(13)),
-                  Text('Arahkan kamera ke QR tag baju', style: txt(9)),
-                ],
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(height: 30),
-        Text(
-          'Antrean Aktif (${_secondOrderVisible ? 2 : 1} Cucian)',
-          style: txt(16),
-        ),
-        const SizedBox(height: 34),
-        _order(
-          '#ORD-8821',
-          'Gissele (3Kg)',
-          _firstStatus,
-          'Layanan : Cuci Setrika',
-          _firstStatus == 'DIKERINGKAN'
-              ? 'Ubah \u2192 DiSetrika'
-              : 'SEDANG DISETRIKA',
-          onPressed: _firstStatus == 'DIKERINGKAN'
-              ? () => setState(() => _firstStatus = 'DISETRIKA')
-              : null,
-        ),
-        if (_secondOrderVisible) ...[
-          const SizedBox(height: 137),
-          _order(
-            '#ORD-8822',
-            'Lupi (4Kg)',
-            'SIAP DIAMBIL',
-            'Layanan : Cuci Kering',
-            'SELESAI DAN SERAHKAN',
-            onPressed: () => setState(() => _secondOrderVisible = false),
-          ),
-        ],
-      ],
-    ),
-  );
-
-  Widget _order(
-    String id,
-    String name,
-    String status,
-    String service,
-    String action, {
-    required VoidCallback? onPressed,
-  }) => InkWell(
-    onTap: () => widget.onGo(3),
-    borderRadius: BorderRadius.circular(5),
-    child: Container(
-      height: 149,
-      padding: const EdgeInsets.all(11),
-      decoration: BoxDecoration(
-        color: card.withValues(alpha: .8),
-        borderRadius: BorderRadius.circular(5),
-      ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(id, style: txt(12)),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: slate,
-                  borderRadius: BorderRadius.circular(5),
-                ),
-                child: Text(status, style: txt(10, color: Colors.white)),
+          if (actions.isNotEmpty)
+            SizedBox(
+              height: 44,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [...actions, const SizedBox(width: 4)],
               ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Text(name, style: txt(12)),
-          const SizedBox(height: 8),
-          Text(service, style: txt(12)),
-          const Spacer(),
-          Center(
-            child: SizedBox(
-              height: 30,
-              width: 179,
-              child: FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: blue,
-                  padding: EdgeInsets.zero,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(5),
-                  ),
+            ),
+          Expanded(child: _canvas()),
+        ],
+      ),
+    ),
+  );
+
+  Widget _canvas() => LayoutBuilder(
+    builder: (context, constraints) {
+      // Lebar desain 412 diskalakan ke lebar layar; tinggi kanvas mengikuti
+      // layar sehingga tiap halaman menggulir sendiri tanpa scroll ganda.
+      final scale = math.min(constraints.maxWidth / 412, 1.0);
+      return Center(
+        child: SingleChildScrollView(
+          physics: const NeverScrollableScrollPhysics(),
+          child: SizedBox(
+            width: 412 * scale,
+            height: constraints.maxHeight,
+            child: FittedBox(
+              fit: BoxFit.contain,
+              child: SizedBox(
+                width: 412,
+                height: constraints.maxHeight / scale,
+                child: Stack(
+                  children: [
+                    Positioned.fill(child: child),
+                    if (showBack)
+                      Positioned(
+                        left: 6,
+                        top: 6,
+                        child: IconButton(
+                          onPressed: onBack,
+                          color: Colors.white,
+                          icon: const Icon(Icons.arrow_back),
+                          tooltip: 'Kembali',
+                        ),
+                      ),
+                  ],
                 ),
-                onPressed: onPressed,
-                child: Text(action, style: txt(12, color: Colors.white)),
               ),
             ),
           ),
-        ],
-      ),
+        ),
+      );
+    },
+  );
+}
+
+/// Dialog pilih role tampilan. Null bila dibatalkan.
+Future<String?> pickRole(BuildContext context, {required String title}) {
+  const roles = [
+    ('owner', 'Owner'),
+    ('cashier', 'Staff Kasir'),
+    ('operational', 'Staff Operasional'),
+    ('customer', 'Pelanggan'),
+  ];
+  return showDialog<String>(
+    context: context,
+    builder: (ctx) => SimpleDialog(
+      title: Text(title),
+      children: [
+        for (final (id, label) in roles)
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, id),
+            child: Text(label),
+          ),
+      ],
     ),
   );
 }

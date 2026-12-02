@@ -10,6 +10,7 @@ class TokenStore {
 
   static const _kRefresh = 'refresh_token';
   static const _kExpires = 'refresh_expires_at';
+  static const _kUiRole = 'ui_role';
 
   final FlutterSecureStorage _storage;
   String? _access;
@@ -39,11 +40,19 @@ class TokenStore {
     return token;
   }
 
+  /// Role tampilan yang dipilih pengguna (bukan role dari server).
+  Future<String?> uiRole() => _storage.read(key: _kUiRole);
+
+  Future<void> saveUiRole(String? role) => role == null
+      ? _storage.delete(key: _kUiRole)
+      : _storage.write(key: _kUiRole, value: role);
+
   Future<void> clear() async {
     _access = null;
     await Future.wait([
       _storage.delete(key: _kRefresh),
       _storage.delete(key: _kExpires),
+      _storage.delete(key: _kUiRole),
     ]);
   }
 }

@@ -9,9 +9,12 @@ const _background = Color(0xFF374151);
 const _blue = Color(0xFF2563EB);
 
 class LoginScreen extends StatelessWidget {
-  const LoginScreen({super.key, required this.auth});
+  const LoginScreen({super.key, required this.auth, this.onDemo});
 
   final AuthController auth;
+
+  /// Tombol "Coba Mode Demo" (data dummy, tanpa login). Null = disembunyikan.
+  final VoidCallback? onDemo;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -58,8 +61,7 @@ class LoginScreen extends StatelessWidget {
                     left: 32,
                     right: 32,
                     child: Text(
-                      auth.message ??
-                          'Pengguna baru otomatis terdaftar saat pertama kali masuk',
+                      auth.message ?? 'Pengguna baru otomatis terdaftar saat pertama kali masuk',
                       textAlign: TextAlign.center,
                       maxLines: 3,
                       style: TextStyle(
@@ -71,6 +73,28 @@ class LoginScreen extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if (onDemo != null)
+                    Positioned(
+                      top: 540,
+                      left: 74,
+                      width: 264,
+                      height: 40,
+                      child: OutlinedButton.icon(
+                        onPressed: auth.busy ? null : onDemo,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          side: const BorderSide(color: Color(0x99FFFFFF)),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                        ),
+                        icon: const Icon(Icons.science_outlined, size: 18),
+                        label: const Text(
+                          'Coba Mode Demo (data dummy)',
+                          style: TextStyle(fontSize: 13),
+                        ),
+                      ),
+                    ),
                   const Positioned(
                     bottom: 64,
                     left: 0,

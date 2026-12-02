@@ -1,8 +1,13 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../api/business_api.dart';
+import '../api/errors.dart';
+import '../api/models.dart';
 import '../auth/models.dart';
+import '../dev/dummy_seed.dart';
+import 'label_dialog.dart';
 
 const _blue = Color(0xFF2563EB);
 const _card = Color(0xCC334155);
@@ -23,14 +28,20 @@ class _CashierScreenState extends State<CashierScreen> {
   final _priceController = TextEditingController();
   final _noteController = TextEditingController();
 
-  List<Map<String, dynamic>> _services = [];
+  List<Service> _services = [];
   String? _selectedServiceId;
   String? _serviceError;
   String? _formError;
   bool _loadingServices = true;
   bool _submitting = false;
+  bool _seeding = false;
   bool _whatsappOptIn = false;
   DateTime _readyAt = DateTime.now().add(const Duration(days: 1));
+
+  /// Key idempotensi pesanan yang sedang dikirim. Dipakai ulang bila pengguna
+  /// mencoba lagi setelah error jaringan agar pesanan tidak tercatat ganda;
+  /// dibuang setelah sukses atau saat isi form harus diperbaiki.
+  String? _pendingKey;
 
   @override
   void initState() {
@@ -54,35 +65,20 @@ class _CashierScreenState extends State<CashierScreen> {
       _serviceError = null;
     });
     try {
-      final response = await widget.api.services();
-      final source = response is List
-          ? response
-          : response is Map
-          ? response['services'] ?? response['items']
-          : null;
-      final services = source is List
-          ? source
-                .whereType<Map>()
-                .map((value) => Map<String, dynamic>.from(value))
-                .where(
-                  (value) =>
-                      value['id'] != null && value['name'] is String,
-                )
-                .toList()
-          : <Map<String, dynamic>>[];
+      final services = await widget.api.services();
       if (!mounted) return;
       setState(() {
         _services = services;
-        _selectedServiceId ??= services.isEmpty
-            ? null
-            : services.first['id'].toString();
+        if (!services.any((s) => s.id == _selectedServiceId)) {
+          _selectedServiceId = services.isEmpty ? null : services.first.id;
+        }
         _loadingServices = false;
       });
     } on ApiException catch (error) {
       if (!mounted) return;
       setState(() {
         _loadingServices = false;
-        _serviceError = error.message;
+        _serviceError = apiErrorText(error);
       });
     } catch (_) {
       if (!mounted) return;
@@ -133,7 +129,9 @@ class _CashierScreenState extends State<CashierScreen> {
     FocusScope.of(context).unfocus();
     final name = _nameController.text.trim();
     final phone = _phoneController.text.trim();
-    final kilograms = double.tryParse(_weightController.text.trim());
+    final kilograms = double.tryParse(
+      _weightController.text.trim().replaceAll(',', '.'),
+    );
     final grams = kilograms == null ? null : (kilograms * 1000).round();
     final price = int.tryParse(
       _priceController.text.replaceAll(RegExp(r'[^0-9]'), ''),
@@ -160,41 +158,22 @@ class _CashierScreenState extends State<CashierScreen> {
       _formError = null;
       _submitting = true;
     });
+    final key = _pendingKey ??= newIdempotencyKey();
     try {
-      final result = await widget.api.createOrder({
-        'customer_name': name,
-        'whatsapp_number': phone,
-        'whatsapp_opt_in': _whatsappOptIn,
-        'weight_grams': grams,
-        'service_id': _selectedServiceId,
-        'estimated_ready_at': _readyAt.toUtc().toIso8601String(),
-        'notes': _noteController.text.trim().isEmpty
-            ? null
-            : _noteController.text.trim(),
-        'total_rupiah': price,
-      });
-      if (!mounted) return;
-      final order = result is Map
-          ? (result['order'] is Map ? result['order'] as Map : result)
-          : null;
-      final reference = order?['order_number'] ?? order?['public_code'];
-      await showDialog<void>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Pesanan berhasil dibuat'),
-          content: Text(
-            reference == null
-                ? 'Pesanan tersimpan di WashTrace API.'
-                : 'Nomor pesanan: $reference',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Selesai'),
-            ),
-          ],
+      final order = await widget.api.createOrder(
+        NewOrder(
+          customerName: name,
+          whatsappNumber: phone,
+          whatsappOptIn: _whatsappOptIn,
+          weightGrams: grams!,
+          serviceId: _selectedServiceId!,
+          estimatedReadyAt: _readyAt,
+          totalRupiah: price!,
+          notes: _noteController.text.trim(),
         ),
+        idempotencyKey: key,
       );
+      _pendingKey = null;
       if (!mounted) return;
       _nameController.clear();
       _phoneController.clear();
@@ -202,8 +181,12 @@ class _CashierScreenState extends State<CashierScreen> {
       _priceController.clear();
       _noteController.clear();
       setState(() => _whatsappOptIn = false);
+      await _showCreated(order);
     } on ApiException catch (error) {
-      if (mounted) setState(() => _formError = error.message);
+      // Error jaringan/server sibuk: key dipertahankan untuk retry aman.
+      // Error lain berarti isi form harus diubah, jadi pakai key baru.
+      if (!error.isTransient) _pendingKey = null;
+      if (mounted) setState(() => _formError = apiErrorText(error));
     } catch (_) {
       if (mounted) {
         setState(() => _formError = 'Pesanan tidak dapat dikirim. Coba lagi.');
@@ -292,7 +275,10 @@ class _CashierScreenState extends State<CashierScreen> {
               ),
             ),
             const SizedBox(width: 8),
-            SizedBox(width: 42, child: Center(child: Text('Kg', style: _text(13)))),
+            SizedBox(
+              width: 42,
+              child: Center(child: Text('Kg', style: _text(13))),
+            ),
           ],
         ),
         const SizedBox(height: 20),
@@ -333,11 +319,9 @@ class _CashierScreenState extends State<CashierScreen> {
             children: [
               for (final service in _services)
                 _servicePill(
-                  service['name'].toString(),
-                  service['id'].toString() == _selectedServiceId,
-                  () => setState(
-                    () => _selectedServiceId = service['id'].toString(),
-                  ),
+                  service.name,
+                  service.id == _selectedServiceId,
+                  () => setState(() => _selectedServiceId = service.id),
                 ),
             ],
           ),
@@ -353,7 +337,11 @@ class _CashierScreenState extends State<CashierScreen> {
             IconButton(
               onPressed: _pickReadyAt,
               tooltip: 'Pilih waktu selesai',
-              icon: const Icon(Icons.calendar_month, size: 18, color: Colors.white70),
+              icon: const Icon(
+                Icons.calendar_month,
+                size: 18,
+                color: Colors.white70,
+              ),
             ),
           ],
         ),
@@ -387,6 +375,88 @@ class _CashierScreenState extends State<CashierScreen> {
               ),
             ),
           ),
+        ),
+        // Hanya di build debug; build release tampil sama dengan desain.
+        if (kDebugMode) ...[
+          const SizedBox(height: 12),
+          Center(
+            child: TextButton(
+              onPressed: _seeding || _submitting ? null : _seedDummy,
+              child: Text(
+                _seeding
+                    ? 'Mengisi data contoh...'
+                    : 'Isi data contoh ($dummySeedCount pesanan) - debug',
+                style: _text(11, color: Colors.white70),
+              ),
+            ),
+          ),
+        ],
+      ],
+    ),
+  );
+
+  Future<void> _seedDummy() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Isi data contoh?'),
+        content: const Text(
+          'Membuat $dummySeedCount pesanan contoh di server WashTrace '
+          '(status Diterima, tanpa notifikasi WhatsApp, catatan '
+          '"$dummyNote"). Pesanan ini muncul di antrean staff operasional.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Buat'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _seeding = true);
+    var done = 0;
+    try {
+      await seedDummyOrders(widget.api, onProgress: (n, _) => done = n);
+      if (mounted) _toast('$done pesanan contoh dibuat.');
+    } catch (e) {
+      if (mounted) {
+        _toast('$done pesanan contoh dibuat, lalu gagal: ${apiErrorText(e)}');
+      }
+    } finally {
+      if (mounted) setState(() => _seeding = false);
+    }
+  }
+
+  void _toast(String text) => ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(text)));
+
+  Future<void> _showCreated(Order order) => showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Pesanan berhasil dibuat'),
+      content: Text(
+        order.code == null
+            ? 'Pesanan tersimpan di WashTrace API.'
+            : 'Nomor pesanan: ${order.code}',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('Selesai'),
+        ),
+        // Tambahan: cetak QR tag untuk discan staff operasional.
+        TextButton(
+          onPressed: () {
+            Navigator.pop(ctx);
+            showLabelDialog(context, widget.api, order.id);
+          },
+          child: const Text('Cetak Label'),
         ),
       ],
     ),
@@ -427,7 +497,12 @@ class _CashierScreenState extends State<CashierScreen> {
             shape: const StadiumBorder(),
           ),
           onPressed: onTap,
-          child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: _text(13)),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: _text(13),
+          ),
         ),
       );
 
@@ -438,7 +513,10 @@ class _CashierScreenState extends State<CashierScreen> {
       width: width,
       height: 28,
       alignment: Alignment.center,
-      decoration: BoxDecoration(color: _card, borderRadius: BorderRadius.circular(5)),
+      decoration: BoxDecoration(
+        color: _card,
+        borderRadius: BorderRadius.circular(5),
+      ),
       child: Text(value, style: _text(11)),
     ),
   );

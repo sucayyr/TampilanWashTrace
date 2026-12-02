@@ -46,3 +46,8 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Artefak build Gradle Android & repo lain yang di-clone lokal
+/android/build/
+/google-auth-service/
+/auth_integration_flutter_google_services_api/

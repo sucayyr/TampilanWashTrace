@@ -47,6 +47,7 @@ class ApiException implements Exception {
     required this.message,
     this.status,
     this.requestId,
+    this.fields,
   });
 
   final String code;
@@ -54,13 +55,17 @@ class ApiException implements Exception {
   final int? status;
   final String? requestId;
 
+  /// Detail VALIDATION_ERROR per field (bila ada).
+  final Map<String, String>? fields;
+
   static const network = 'NETWORK_ERROR';
 
   bool get isNetwork => code == network;
   bool get isTransient =>
       isNetwork ||
       code == 'SERVICE_UNAVAILABLE' ||
-      code == 'AUTH_PROVIDER_UNAVAILABLE';
+      code == 'AUTH_PROVIDER_UNAVAILABLE' ||
+      code == 'AUTH_SERVICE_UNAVAILABLE';
 
   @override
   String toString() => 'ApiException($code, $status, $message, $requestId)';
