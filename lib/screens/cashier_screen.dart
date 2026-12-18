@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
@@ -6,7 +5,6 @@ import '../api/business_api.dart';
 import '../api/errors.dart';
 import '../api/models.dart';
 import '../auth/models.dart';
-import '../dev/dummy_seed.dart';
 import 'label_dialog.dart';
 
 const _blue = Color(0xFF2563EB);
@@ -25,8 +23,8 @@ class _CashierScreenState extends State<CashierScreen> {
   final _nameController = TextEditingController();
   final _phoneController = TextEditingController();
   final _weightController = TextEditingController();
-  final _priceController = TextEditingController();
   final _noteController = TextEditingController();
+  final _priceController = TextEditingController();
 
   List<Service> _services = [];
   String? _selectedServiceId;
@@ -34,8 +32,7 @@ class _CashierScreenState extends State<CashierScreen> {
   String? _formError;
   bool _loadingServices = true;
   bool _submitting = false;
-  bool _seeding = false;
-  bool _whatsappOptIn = false;
+  bool _priceEdited = false;
   DateTime _readyAt = DateTime.now().add(const Duration(days: 1));
 
   /// Key idempotensi pesanan yang sedang dikirim. Dipakai ulang bila pengguna
@@ -46,16 +43,36 @@ class _CashierScreenState extends State<CashierScreen> {
   @override
   void initState() {
     super.initState();
+    _weightController.addListener(_refreshCalculatedPrice);
+    _priceController.addListener(() => _priceEdited = true);
     _loadServices();
   }
+
+  void _refreshCalculatedPrice() {
+    if (!mounted) return;
+    setState(() {
+      if (!_priceEdited && _selectedService?.pricePerKg != null) {
+        _priceController.text = _calculatedTotal > 0 ? '$_calculatedTotal' : '';
+      }
+    });
+  }
+
+  num get _inputAmount {
+    final text = _weightController.text.trim().replaceAll(',', '.');
+    return double.tryParse(text) ?? 0;
+  }
+
+  Service? get _selectedService => _services.where((s) => s.id == _selectedServiceId).firstOrNull;
+  int get _calculatedTotal => ((_selectedService?.pricePerKg ?? 0) * _inputAmount).round();
+  int get _totalRupiah => int.tryParse(_priceController.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
 
   @override
   void dispose() {
     _nameController.dispose();
     _phoneController.dispose();
     _weightController.dispose();
-    _priceController.dispose();
     _noteController.dispose();
+    _priceController.dispose();
     super.dispose();
   }
 
@@ -72,6 +89,8 @@ class _CashierScreenState extends State<CashierScreen> {
         if (!services.any((s) => s.id == _selectedServiceId)) {
           _selectedServiceId = services.isEmpty ? null : services.first.id;
         }
+        _priceEdited = false;
+        _priceController.text = _calculatedTotal > 0 ? '$_calculatedTotal' : '';
         _loadingServices = false;
       });
     } on ApiException catch (error) {
@@ -133,9 +152,6 @@ class _CashierScreenState extends State<CashierScreen> {
       _weightController.text.trim().replaceAll(',', '.'),
     );
     final grams = kilograms == null ? null : (kilograms * 1000).round();
-    final price = int.tryParse(
-      _priceController.text.replaceAll(RegExp(r'[^0-9]'), ''),
-    );
 
     String? error;
     if (name.isEmpty) {
@@ -146,7 +162,7 @@ class _CashierScreenState extends State<CashierScreen> {
       error = 'Masukkan berat cucian yang valid.';
     } else if (_selectedServiceId == null) {
       error = 'Pilih layanan dari daftar API.';
-    } else if (price == null || price < 0 || price > 1000000000) {
+    } else if (_totalRupiah < 0 || _priceController.text.trim().isEmpty) {
       error = 'Masukkan total harga yang valid.';
     }
     if (error != null) {
@@ -164,11 +180,12 @@ class _CashierScreenState extends State<CashierScreen> {
         NewOrder(
           customerName: name,
           whatsappNumber: phone,
-          whatsappOptIn: _whatsappOptIn,
+          // Sementara true karena desain Form Kasir belum menyediakan opt-in.
+          whatsappOptIn: true,
           weightGrams: grams!,
           serviceId: _selectedServiceId!,
           estimatedReadyAt: _readyAt,
-          totalRupiah: price!,
+          totalRupiah: _totalRupiah,
           notes: _noteController.text.trim(),
         ),
         idempotencyKey: key,
@@ -178,9 +195,9 @@ class _CashierScreenState extends State<CashierScreen> {
       _nameController.clear();
       _phoneController.clear();
       _weightController.clear();
-      _priceController.clear();
       _noteController.clear();
-      setState(() => _whatsappOptIn = false);
+      _priceController.clear();
+      _priceEdited = false;
       await _showCreated(order);
     } on ApiException catch (error) {
       // Error jaringan/server sibuk: key dipertahankan untuk retry aman.
@@ -243,23 +260,6 @@ class _CashierScreenState extends State<CashierScreen> {
           hint: '085-xxxx-xx',
           keyboardType: TextInputType.phone,
         ),
-        Row(
-          children: [
-            SizedBox(
-              width: 30,
-              height: 32,
-              child: Checkbox(
-                value: _whatsappOptIn,
-                onChanged: (value) =>
-                    setState(() => _whatsappOptIn = value ?? false),
-                activeColor: _blue,
-                side: const BorderSide(color: Colors.white70),
-              ),
-            ),
-            const SizedBox(width: 5),
-            Text('Pelanggan menyetujui notifikasi WhatsApp', style: _text(10)),
-          ],
-        ),
         const SizedBox(height: 12),
         _label('Berat Pakaian'),
         const SizedBox(height: 8),
@@ -282,14 +282,6 @@ class _CashierScreenState extends State<CashierScreen> {
           ],
         ),
         const SizedBox(height: 20),
-        _label('Total Harga (Rp)'),
-        const SizedBox(height: 8),
-        _input(
-          controller: _priceController,
-          hint: 'Contoh: 24000',
-          keyboardType: TextInputType.number,
-        ),
-        const SizedBox(height: 22),
         _label('Kategori Layanan'),
         const SizedBox(height: 14),
         if (_loadingServices)
@@ -321,10 +313,22 @@ class _CashierScreenState extends State<CashierScreen> {
                 _servicePill(
                   service.name,
                   service.id == _selectedServiceId,
-                  () => setState(() => _selectedServiceId = service.id),
+                  () => setState(() {
+                    _selectedServiceId = service.id;
+                    _priceEdited = false;
+                    _priceController.text = _calculatedTotal > 0 ? '$_calculatedTotal' : '';
+                  }),
                 ),
             ],
           ),
+        const SizedBox(height: 24),
+        _label('Total Harga (Rp)'),
+        const SizedBox(height: 8),
+        _input(
+          controller: _priceController,
+          hint: _calculatedTotal > 0 ? '$_calculatedTotal' : 'Masukkan total harga',
+          keyboardType: TextInputType.number,
+        ),
         const SizedBox(height: 24),
         _label('Estimasi Selesai'),
         const SizedBox(height: 8),
@@ -376,65 +380,9 @@ class _CashierScreenState extends State<CashierScreen> {
             ),
           ),
         ),
-        // Hanya di build debug; build release tampil sama dengan desain.
-        if (kDebugMode) ...[
-          const SizedBox(height: 12),
-          Center(
-            child: TextButton(
-              onPressed: _seeding || _submitting ? null : _seedDummy,
-              child: Text(
-                _seeding
-                    ? 'Mengisi data contoh...'
-                    : 'Isi data contoh ($dummySeedCount pesanan) - debug',
-                style: _text(11, color: Colors.white70),
-              ),
-            ),
-          ),
-        ],
       ],
     ),
   );
-
-  Future<void> _seedDummy() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Isi data contoh?'),
-        content: const Text(
-          'Membuat $dummySeedCount pesanan contoh di server WashTrace '
-          '(status Diterima, tanpa notifikasi WhatsApp, catatan '
-          '"$dummyNote"). Pesanan ini muncul di antrean staff operasional.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Batal'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Buat'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-    setState(() => _seeding = true);
-    var done = 0;
-    try {
-      await seedDummyOrders(widget.api, onProgress: (n, _) => done = n);
-      if (mounted) _toast('$done pesanan contoh dibuat.');
-    } catch (e) {
-      if (mounted) {
-        _toast('$done pesanan contoh dibuat, lalu gagal: ${apiErrorText(e)}');
-      }
-    } finally {
-      if (mounted) setState(() => _seeding = false);
-    }
-  }
-
-  void _toast(String text) => ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(text)));
 
   Future<void> _showCreated(Order order) => showDialog<void>(
     context: context,

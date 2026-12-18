@@ -110,12 +110,14 @@ class Service {
     required this.workflow,
     this.requiresWeight = true,
     this.configVersion,
+    this.pricePerKg,
   });
 
   final String id;
   final String name;
   final bool requiresWeight;
   final int? configVersion;
+  final int? pricePerKg;
   final List<String> workflow;
 
   factory Service.fromJson(Json j) => Service(
@@ -123,6 +125,7 @@ class Service {
     name: _str(j['name']) ?? _str(j['id']) ?? '-',
     requiresWeight: j['requires_weight'] as bool? ?? true,
     configVersion: _int(j['config_version']),
+    pricePerKg: _int(j['price_per_kg'] ?? j['price_per_kg_rupiah']),
     workflow: _list(j['workflow']).map((e) => '$e').toList(),
   );
 }
